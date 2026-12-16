@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatBytes, getFileBaseName, getPdfBaseName } from '../formatters';
+import { formatBytes, getFileBaseName, getPdfBaseName, sanitizeFileName } from '../formatters';
 
 describe('formatBytes', () => {
   test('handles empty and invalid values', () => {
@@ -14,6 +14,39 @@ describe('formatBytes', () => {
     expect(formatBytes(1536)).toBe('1.5 KB');
     expect(formatBytes(10 * 1024)).toBe('10 KB');
     expect(formatBytes(2.5 * 1024 * 1024)).toBe('2.5 MB');
+  });
+});
+
+describe('sanitizeFileName', () => {
+  test('neutralises path separators and traversal segments', () => {
+    const windowsTraversal = sanitizeFileName('..\\..\\evil.pdf');
+    const posixTraversal = sanitizeFileName('../../evil.pdf');
+
+    expect(windowsTraversal).not.toMatch(/[\\/]/);
+    expect(posixTraversal).not.toMatch(/[\\/]/);
+    expect(windowsTraversal).not.toContain('..');
+    expect(posixTraversal).not.toContain('..');
+  });
+
+  test('removes control and Windows-illegal characters', () => {
+    expect(sanitizeFileName('a\u0000b\u001fc<d>e:f"g|h?i*j.pdf')).toBe('abc_d_e_f_g_h_i_j.pdf');
+  });
+
+  test('removes invisible bidi/zero-width spoofing characters', () => {
+    expect(sanitizeFileName('invoice\u202Etxt.exe.pdf')).toBe('invoicetxt.exe.pdf');
+    expect(sanitizeFileName('a\u200bb\ufeffc.pdf')).toBe('abc.pdf');
+  });
+
+  test('falls back for empty values and escapes reserved device names', () => {
+    expect(sanitizeFileName('   ')).toBe('document');
+    expect(sanitizeFileName(null)).toBe('document');
+    expect(sanitizeFileName('CON')).toBe('_CON');
+    expect(sanitizeFileName('aux.pdf')).toBe('_aux.pdf');
+  });
+
+  test('keeps normal names unchanged', () => {
+    expect(sanitizeFileName('Laporan Bulanan.pdf')).toBe('Laporan Bulanan.pdf');
+    expect(sanitizeFileName('archive.tar.gz')).toBe('archive.tar.gz');
   });
 });
 

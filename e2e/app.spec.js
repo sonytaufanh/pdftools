@@ -100,6 +100,35 @@ test('PDF Tools loads a PDF and lists its pages', async ({ page }, testInfo) => 
   await expect(page.locator('.page-badge').first()).toHaveText('#1');
 });
 
+test('watermark panel keeps the full customization set', async ({ page }, testInfo) => {
+  const pdfPath = await createPdfFixture(testInfo, 2);
+
+  await page.goto('/');
+  await page.setInputFiles('input[type="file"][accept="application/pdf"]', pdfPath);
+  await expect(page.locator('.page-card').first()).toBeVisible({ timeout: 30_000 });
+
+  const panel = page.locator('.pdf-watermark-panel');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('radio', { name: 'Nyala' }).click();
+
+  // Text watermark controls: content, font, angle, size, colour, position and
+  // the shared margin / opacity sliders.
+  await expect(panel.locator('.pdf-watermark-input')).toBeVisible();
+  await expect(panel.getByText('Font', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Sudut', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Ukuran', { exact: true }).first()).toBeVisible();
+  await expect(panel.getByText('Warna', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Posisi', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Margin', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Opasitas', { exact: true })).toBeVisible();
+
+  // Image watermarks keep their own upload and size controls.
+  await panel.locator('.pdf-watermark-type-toggle button', { hasText: 'Image' }).click();
+  await expect(panel.getByText('Unggah Gambar')).toBeVisible();
+  await expect(panel.getByText('Ukuran', { exact: true }).first()).toBeVisible();
+  await expect(panel.getByText('Margin', { exact: true })).toBeVisible();
+});
+
 test('orientation badge does not overlap the move controls', async ({ page }, testInfo) => {
   const pdfPath = await createPdfFixture(testInfo, 2);
 

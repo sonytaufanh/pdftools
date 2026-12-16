@@ -3,6 +3,8 @@ import {
   getPdfWatermarkTextAngle,
   getWatermarkAnchor,
   getWatermarkTextAngle,
+  isAutoWatermarkAngle,
+  resolveWatermarkAngle,
   rotatePoint
 } from '../watermark';
 
@@ -50,5 +52,46 @@ describe('watermark text angle', () => {
   test('converts to a positive PDF angle', () => {
     expect(getPdfWatermarkTextAngle(400, 800)).toBe(45);
     expect(getPdfWatermarkTextAngle(800, 400)).toBe(0);
+  });
+
+  test('honours an explicit angle, and auto keeps the orientation rule', () => {
+    expect(isAutoWatermarkAngle('auto')).toBe(true);
+    expect(isAutoWatermarkAngle(null)).toBe(true);
+    expect(isAutoWatermarkAngle(0)).toBe(false);
+
+    expect(resolveWatermarkAngle(400, 800, 'auto')).toBe(-45);
+    expect(resolveWatermarkAngle(800, 400, 'auto')).toBe(0);
+    expect(resolveWatermarkAngle(800, 400, -30)).toBe(-30);
+    expect(resolveWatermarkAngle(800, 400, 45)).toBe(45);
+    expect(resolveWatermarkAngle(800, 400, 'nonsense')).toBe(0);
+    // Clamped to a sane range.
+    expect(resolveWatermarkAngle(800, 400, 999)).toBe(180);
+    expect(resolveWatermarkAngle(800, 400, -999)).toBe(-180);
+  });
+});
+
+describe('getWatermarkAnchor margin', () => {
+  const width = 1000;
+  const height = 500;
+
+  test('margin controls the distance from the edge', () => {
+    expect(getWatermarkAnchor(width, height, 'top-left', 0.05)).toEqual({
+      x: 50,
+      y: 25
+    });
+    expect(getWatermarkAnchor(width, height, 'bottom-right', 0.1)).toEqual({
+      x: 900,
+      y: 450
+    });
+    // Center ignores the margin.
+    expect(getWatermarkAnchor(width, height, 'center', 0.4)).toEqual({
+      x: 500,
+      y: 250
+    });
+  });
+
+  test('margin is clamped to a usable range', () => {
+    expect(getWatermarkAnchor(width, height, 'top-left', 9).x).toBe(width * 0.45);
+    expect(getWatermarkAnchor(width, height, 'top-left', -9).x).toBe(0);
   });
 });

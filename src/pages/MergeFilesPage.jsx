@@ -289,7 +289,7 @@ export default function MergeFilesPage({ onSessionChange = () => {} }) {
       previousBlobUrlsRef.current.forEach(url => URL.revokeObjectURL(url));
       onSessionChange(false);
     },
-    []
+    [onSessionChange]
   );
 
   useEffect(() => {

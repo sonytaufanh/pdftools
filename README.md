@@ -52,21 +52,37 @@ installed Chrome instead, set `PW_CHANNEL=chrome` when running the tests.
 - Long-running pdf.js renders are cancelled through `AbortController` when a
   preview is replaced or a modal closes.
 - Errors are reported with a build version and, when `VITE_ERROR_ENDPOINT` is
-  set, sent via `navigator.sendBeacon`. The footer shows the build version and
-  lets users clear all sessions saved in the browser.
+  set, sent via `navigator.sendBeacon`. If the endpoint is cross-origin, the
+  build and preview automatically add its origin to the CSP `connect-src`
+  directive. The footer shows the build version and lets users clear all
+  sessions saved in the browser via the `Hapus riwayat` button.
 - Card reordering is keyboard-accessible through the move controls on each card,
   and animations respect `prefers-reduced-motion`.
-- `public/_headers` ships security headers (including a strict CSP) and asset
-  cache rules. It is read by hosts such as Netlify and Cloudflare Pages; adapt
-  it if you deploy elsewhere. `public/robots.txt` is included as well.
-- Sourcemaps are emitted as hidden maps (`build.sourcemap: 'hidden'`) for error
-  tracking without exposing them from the app.
+- `public/_headers` ships security headers (strict CSP, HSTS, COOP, CORP,
+  clickjacking and MIME protections) and asset cache rules. It is read by hosts
+  such as Netlify and Cloudflare Pages; replicate the same headers when
+  deploying to Nginx, Apache, S3/CloudFront, or another static host.
+  `public/robots.txt` is included as well.
+- Sourcemaps are disabled in production builds by default. Set
+  `VITE_SOURCEMAP=true` when hidden maps are needed for error tracking, and
+  keep the `/assets/*.map` no-index rule (or upload maps to the error tracker
+  instead of serving them).
+- Fonts use the system font stack, so the app makes no third-party font
+  requests. `index.html` no longer preconnects to Google Fonts.
+- Preview servers only accept `127.0.0.1` and `localhost` by default. Set
+  `VITE_PREVIEW_ALLOWED_HOSTS=host1,host2` only when a preview is intentionally
+  exposed through a trusted tunnel.
 - A web app manifest and a small service worker (`public/sw.js`, registered in
   production only) make the app installable and offline-capable for the shell.
 - Feature highlights: watermarks can be positioned; PDF-to-image supports page
   ranges and 72–216 DPI output; image-to-PDF supports A4/Letter/Legal and image
   quality; compression accepts an optional target size; merging shows a review
   step before download; and a User Guide explains each tool.
+- PDF Tools edits pages without leaving the browser: drag-to-reorder, rotate,
+  crop, and white-out regions from the preview modal, with a 50-step undo/redo
+  stack (`src/lib/pageHistory.ts`) bound to Ctrl+Z / Ctrl+Y. Edit rectangles are
+  stored normalized against the unrotated page (`src/lib/pageGeometry.ts`) and
+  applied on both export paths (`src/lib/pageEdits.ts`).
 - The pure modules under `src/lib` are TypeScript; React pages/components remain
   JSX. Run `npm run typecheck` after changes.
 - `sitemap.xml` is generated at build time from `VITE_SITE_URL`

@@ -1,8 +1,9 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import PaginationControls from '../components/PaginationControls';
 import PagePreviewModal from '../components/PagePreviewModal';
+import PageRegionEditor from '../components/PageRegionEditor';
 import CardMoveControls from '../components/CardMoveControls';
 import ModalOverlay from '../components/ModalOverlay';
 import ProcessingOverlay from '../components/ProcessingOverlay';
@@ -15,19 +16,30 @@ import {
   rotateCanvas
 } from '../lib/canvas';
 import { destroyPdfProxy, getPdfJsLib } from '../lib/pdfjs';
+import { sanitizeFileName } from '../lib/formatters';
 import { moveItem } from '../lib/listReorder';
+import {
+  initHistory,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+  canRedo,
+  canUndo
+} from '../lib/pageHistory';
+import {
+  applyEditsToCanvas,
+  applyEditsToPdfPage,
+  getPageEditsSignature,
+  hasPageEdits,
+  removeRedactRect
+} from '../lib/pageEdits';
 import { isRenderCancelled, renderPageWithCancellation } from '../lib/pdfRender';
 import { clearSession, loadSession, saveSession } from '../lib/sessionStore';
 import { useBeforeUnload } from '../lib/useBeforeUnload';
 import { useFlipListAnimation } from '../lib/useFlipListAnimation';
 import { applyCardDragImage } from '../lib/dragImage';
 import { getDroppedFiles, hasDraggedFiles } from '../lib/dropFiles';
-import {
-  getPdfWatermarkTextAngle,
-  getWatermarkAnchor,
-  getWatermarkTextAngle,
-  rotatePoint
-} from '../lib/watermark';
+import { getWatermarkAnchor, resolveWatermarkAngle, rotatePoint } from '../lib/watermark';
 import {
   AlertTriangle,
   Archive,
@@ -40,9 +52,11 @@ import {
   FileText,
   Info,
   Palette,
+  Redo2,
   RotateCw,
   Scissors,
   Trash2,
+  Undo2,
   Upload,
   X
 } from 'lucide-react';
@@ -87,6 +101,9 @@ const DEFAULT_WATERMARK_SETTINGS = {
   font: 'helveticaBold',
   size: 18,
   color: '#0f172a',
+  opacity: 20,
+  angle: 'auto',
+  margin: 16,
   position: 'center',
   imageDataUrl: '',
   imageName: ''
@@ -96,6 +113,22 @@ const WATERMARK_SIZE_LIMITS = {
   text: { min: 1, max: 36 },
   image: { min: 1, max: 48 }
 };
+
+const WATERMARK_OPACITY_LIMITS = { min: 5, max: 100 };
+const WATERMARK_MARGIN_LIMITS = { min: 0, max: 45 };
+
+const WATERMARK_ANGLE_OPTIONS = [
+  { value: 'auto', label: 'Otomatis' },
+  { value: 0, label: '0°' },
+  { value: -30, label: '-30°' },
+  { value: -45, label: '-45°' },
+  { value: -60, label: '-60°' },
+  { value: -90, label: '-90°' },
+  { value: 30, label: '30°' },
+  { value: 45, label: '45°' },
+  { value: 60, label: '60°' },
+  { value: 90, label: '90°' }
+];
 
 const WATERMARK_POSITION_OPTIONS = [
   { value: 'center', label: 'Tengah' },
@@ -119,9 +152,10 @@ function hasActiveWatermark(settings) {
 
 function getWatermarkSignature(settings) {
   if (!hasActiveWatermark(settings)) return 'none';
+  const shared = `${settings.size}|${settings.opacity}|${settings.angle}|${settings.margin}|${settings.position}`;
   return settings.type === 'image'
-    ? `image|${settings.size}|${settings.position}|${settings.imageName}|${settings.imageDataUrl.slice(0, 64)}|${settings.imageDataUrl.length}`
-    : `text|${settings.text.trim()}|${settings.font}|${settings.size}|${settings.color}|${settings.position}`;
+    ? `image|${shared}|${settings.imageName}|${settings.imageDataUrl.slice(0, 64)}|${settings.imageDataUrl.length}`
+    : `text|${settings.text.trim()}|${settings.font}|${settings.color}|${shared}`;
 }
 
 function getWatermarkSizeLimits(type) {
@@ -130,6 +164,12 @@ function getWatermarkSizeLimits(type) {
 
 function clampWatermarkSize(value, type = 'text', fallback = DEFAULT_WATERMARK_SETTINGS.size) {
   const limits = getWatermarkSizeLimits(type);
+  const numericValue = Number(value);
+  if (!Number.isFinite(numericValue)) return fallback;
+  return Math.min(limits.max, Math.max(limits.min, Math.round(numericValue)));
+}
+
+function clampWatermarkRange(value, limits, fallback) {
   const numericValue = Number(value);
   if (!Number.isFinite(numericValue)) return fallback;
   return Math.min(limits.max, Math.max(limits.min, Math.round(numericValue)));
@@ -339,6 +379,12 @@ function PageCard({
         <div className="page-badge">#{visualIndex + 1}</div>
         <div className="orientation-badge">{isPortrait ? 'Potret' : 'Lanskap'}</div>
         <div className="rotation-badge">{userRotation}&deg;</div>
+        {hasPageEdits(page) && (
+          <div className="edit-badge" title="Halaman memiliki crop atau area yang ditimpa">
+            <Scissors size={12} />
+            Edit
+          </div>
+        )}
         <CardMoveControls
           label={`page ${visualIndex + 1}`}
           canMoveBackward={canMoveBackward}
@@ -372,6 +418,7 @@ const GRID_PAGE_SIZE_OPTIONS = [20, 30, 50, 100];
 export default function PDFToolsPage({ onSessionChange = () => {} }) {
   const [pdfDoc, setPdfDoc] = useState(null);
   const [pages, setPages] = useState([]);
+  const [history, setHistory] = useState(() => initHistory([]));
   const [selectedPages, setSelectedPages] = useState([]);
   const [isGrayscale, setIsGrayscale] = useState(false);
   const [exportFormat, setExportFormat] = useState('pdf');
@@ -460,6 +507,12 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     setDraftWatermarkSize(String(watermarkSettings.size));
   }, [watermarkSettings.size]);
 
+  const pushToastRef = useRef(null);
+  const renderPageToCanvasRef = useRef(null);
+  const ensurePreviewRef = useRef(null);
+  const handleUndoRef = useRef(null);
+  const handleRedoRef = useRef(null);
+
   useEffect(() => {
     if (!pdfDoc || !pages.length || initialPreviewQueuedRef.current) {
       return;
@@ -469,7 +522,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     const preloadInitialPreviews = async () => {
       const firstPreviewCount = Math.min(pagesRef.current.length, 4);
       for (let i = 0; i < firstPreviewCount; i += 1) {
-        await ensurePreview(i);
+        await ensurePreviewRef.current?.(i);
       }
     };
 
@@ -535,6 +588,8 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       void saveSession('pdf-tools:state', {
         order: pages.map(page => page.index),
         rotations: Object.fromEntries(pages.map(page => [page.index, page.rotationOffset ?? 0])),
+        redactRects: Object.fromEntries(pages.map(page => [page.index, page.redactRects ?? []])),
+        cropRects: Object.fromEntries(pages.map(page => [page.index, page.cropRect ?? null])),
         isGrayscale,
         exportFormat,
         watermarkSettings,
@@ -558,9 +613,6 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     watermarkSettings
   ]);
 
-  const previewPage =
-    previewPageIndex !== null ? pages.find(page => page.index === previewPageIndex) : null;
-
   useEffect(() => {
     if (previewPageIndex === null) return undefined;
 
@@ -575,7 +627,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       let canvas = null;
       let previewCanvas = null;
       try {
-        canvas = await renderPageToCanvas(
+        canvas = await renderPageToCanvasRef.current?.(
           pageState,
           1.8,
           isGrayscale,
@@ -592,7 +644,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         console.error(error);
         if (!isCancelled) {
           setPreviewImageUrl('');
-          pushToast(
+          pushToastRef.current?.(
             'Pratinjau halaman gagal dirender.',
             `Halaman ${previewPageIndex + 1} tetap bisa diunduh.`,
             'error'
@@ -615,7 +667,29 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       isCancelled = true;
       controller.abort();
     };
-  }, [isGrayscale, pages, previewPageIndex, watermarkSignature]);
+  }, [isGrayscale, pages, previewPageIndex, watermarkSignature, watermarkSettings]);
+
+  useEffect(() => {
+    if (!pdfDoc) return undefined;
+
+    const handleKeydown = event => {
+      if (previewPageIndex !== null) return;
+      const isCtrlOrMeta = event.ctrlKey || event.metaKey;
+      if (!isCtrlOrMeta) return;
+
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        handleUndoRef.current?.();
+      } else if (key === 'y' || (key === 'z' && event.shiftKey)) {
+        event.preventDefault();
+        handleRedoRef.current?.();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeydown);
+    return () => window.removeEventListener('keydown', handleKeydown);
+  }, [pdfDoc, previewPageIndex]);
 
   useEffect(() => {
     if (previewPageIndex === null) return undefined;
@@ -645,12 +719,11 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
   }, [previewPageIndex]);
 
   function withTimeout(promise, ms, message) {
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        window.setTimeout(() => reject(new Error(message)), ms);
-      })
-    ]);
+    let timeoutId;
+    const timeout = new Promise((_, reject) => {
+      timeoutId = window.setTimeout(() => reject(new Error(message)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timeoutId));
   }
 
   function pushToast(title, detail = '', tone = 'info') {
@@ -692,10 +765,13 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
   }
 
   async function requestDownloadTarget(filename) {
-    const extensionMatch = filename.match(/(\.[^.]+)$/);
+    const safeFilename = sanitizeFileName(filename);
+    const extensionMatch = safeFilename.match(/(\.[^.]+)$/);
     const extension = extensionMatch?.[1] ?? '';
-    const defaultBase = extension ? filename.slice(0, -extension.length) : filename;
-    const suggestedName = filename;
+    const defaultBase = extension
+      ? sanitizeFileName(safeFilename.slice(0, -extension.length))
+      : safeFilename;
+    const suggestedName = safeFilename;
     const mimeType =
       extension.toLowerCase() === '.pdf'
         ? 'application/pdf'
@@ -735,7 +811,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
 
     const requestedName = window.prompt('Output name', defaultBase);
     if (requestedName === null) return null;
-    const trimmedName = requestedName.trim() || defaultBase;
+    const trimmedName = sanitizeFileName(requestedName) || defaultBase;
     const finalName =
       extension && !trimmedName.toLowerCase().endsWith(extension.toLowerCase())
         ? `${trimmedName}${extension}`
@@ -755,10 +831,10 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
   }
 
   function getOutputBaseName() {
-    return (fileName || 'Document').trim().replace(/\.pdf$/i, '') || 'Document';
+    return sanitizeFileName((fileName || 'Document').replace(/\.pdf$/i, ''), 'Document');
   }
 
-  async function loadWatermarkImage(dataUrl) {
+  const loadWatermarkImage = useCallback(async dataUrl => {
     if (!dataUrl) return null;
     const cached = watermarkImageAssetRef.current;
     if (cached.src === dataUrl && cached.image) {
@@ -783,70 +859,108 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
 
     watermarkImageAssetRef.current = { src: dataUrl, promise, image: null };
     return promise;
-  }
+  }, []);
 
-  async function applyCanvasWatermark(canvas, watermark) {
-    if (!hasActiveWatermark(watermark)) return canvas;
+  const applyCanvasWatermark = useCallback(
+    async (canvas, watermark) => {
+      if (!hasActiveWatermark(watermark)) return canvas;
 
-    const context = canvas.getContext('2d');
-    if (!context) return canvas;
+      const context = canvas.getContext('2d');
+      if (!context) return canvas;
 
-    if (watermark.type === 'image' && watermark.imageDataUrl) {
-      const image = await loadWatermarkImage(watermark.imageDataUrl);
-      const scale = Math.max(1, Number(watermark.size) || DEFAULT_WATERMARK_SETTINGS.size) / 100;
-      const maxWidth = canvas.width * scale;
-      const maxHeight = canvas.height * scale;
-      const ratio = Math.min(maxWidth / image.width, maxHeight / image.height);
-      const drawWidth = image.width * ratio;
-      const drawHeight = image.height * ratio;
-      const anchor = getWatermarkAnchor(canvas.width, canvas.height, watermark.position);
-      context.save();
-      context.globalAlpha = 0.28;
-      context.drawImage(
-        image,
-        anchor.x - drawWidth / 2,
-        anchor.y - drawHeight / 2,
-        drawWidth,
-        drawHeight
+      const marginRatio =
+        clampWatermarkRange(
+          watermark.margin,
+          WATERMARK_MARGIN_LIMITS,
+          DEFAULT_WATERMARK_SETTINGS.margin
+        ) / 100;
+      const opacityRatio =
+        clampWatermarkRange(
+          watermark.opacity,
+          WATERMARK_OPACITY_LIMITS,
+          DEFAULT_WATERMARK_SETTINGS.opacity
+        ) / 100;
+
+      if (watermark.type === 'image' && watermark.imageDataUrl) {
+        const image = await loadWatermarkImage(watermark.imageDataUrl);
+        const scale = Math.max(1, Number(watermark.size) || DEFAULT_WATERMARK_SETTINGS.size) / 100;
+        const maxWidth = canvas.width * scale;
+        const maxHeight = canvas.height * scale;
+        const ratio = Math.min(maxWidth / image.width, maxHeight / image.height);
+        const drawWidth = image.width * ratio;
+        const drawHeight = image.height * ratio;
+        const anchor = getWatermarkAnchor(
+          canvas.width,
+          canvas.height,
+          watermark.position,
+          marginRatio
+        );
+        context.save();
+        context.globalAlpha = opacityRatio;
+        context.drawImage(
+          image,
+          anchor.x - drawWidth / 2,
+          anchor.y - drawHeight / 2,
+          drawWidth,
+          drawHeight
+        );
+        context.restore();
+        return canvas;
+      }
+
+      const normalizedText = watermark.text.trim();
+      if (!normalizedText) return canvas;
+
+      const fontOption = getWatermarkFontOption(watermark.font);
+      const fontSize = Math.max(
+        8,
+        Math.round(
+          Math.min(canvas.width, canvas.height) *
+            ((Number(watermark.size) || DEFAULT_WATERMARK_SETTINGS.size) / 100)
+        )
       );
+      const anchor = getWatermarkAnchor(
+        canvas.width,
+        canvas.height,
+        watermark.position,
+        marginRatio
+      );
+      const watermarkAngle = resolveWatermarkAngle(canvas.width, canvas.height, watermark.angle);
+      context.save();
+      context.translate(anchor.x, anchor.y);
+      context.rotate(watermarkAngle * (Math.PI / 180));
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.font = `${watermark.font.includes('Bold') ? '700' : '500'} ${fontSize}px ${fontOption.canvas}`;
+      context.fillStyle = watermark.color;
+      context.globalAlpha = opacityRatio;
+      context.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+      context.lineWidth = Math.max(2, Math.round(fontSize * 0.04));
+      context.strokeText(normalizedText, 0, 0);
+      context.fillText(normalizedText, 0, 0);
       context.restore();
       return canvas;
-    }
-
-    const normalizedText = watermark.text.trim();
-    if (!normalizedText) return canvas;
-
-    const fontOption = getWatermarkFontOption(watermark.font);
-    const fontSize = Math.max(
-      8,
-      Math.round(
-        Math.min(canvas.width, canvas.height) *
-          ((Number(watermark.size) || DEFAULT_WATERMARK_SETTINGS.size) / 100)
-      )
-    );
-    const anchor = getWatermarkAnchor(canvas.width, canvas.height, watermark.position);
-    const watermarkAngle = getWatermarkTextAngle(canvas.width, canvas.height);
-    context.save();
-    context.translate(anchor.x, anchor.y);
-    context.rotate(watermarkAngle * (Math.PI / 180));
-    context.textAlign = 'center';
-    context.textBaseline = 'middle';
-    context.font = `${watermark.font.includes('Bold') ? '700' : '500'} ${fontSize}px ${fontOption.canvas}`;
-    context.fillStyle = watermark.color;
-    context.globalAlpha = 0.18;
-    context.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-    context.lineWidth = Math.max(2, Math.round(fontSize * 0.04));
-    context.strokeText(normalizedText, 0, 0);
-    context.fillText(normalizedText, 0, 0);
-    context.restore();
-    return canvas;
-  }
+    },
+    [loadWatermarkImage]
+  );
 
   async function applyPdfWatermark(page, pdfInstance, watermark) {
     if (!hasActiveWatermark(watermark)) return;
 
     const { width, height } = page.getSize();
     const sizeRatio = (Number(watermark.size) || DEFAULT_WATERMARK_SETTINGS.size) / 100;
+    const marginRatio =
+      clampWatermarkRange(
+        watermark.margin,
+        WATERMARK_MARGIN_LIMITS,
+        DEFAULT_WATERMARK_SETTINGS.margin
+      ) / 100;
+    const opacityRatio =
+      clampWatermarkRange(
+        watermark.opacity,
+        WATERMARK_OPACITY_LIMITS,
+        DEFAULT_WATERMARK_SETTINGS.opacity
+      ) / 100;
 
     if (watermark.type === 'image' && watermark.imageDataUrl) {
       const imageBytes = await fetch(watermark.imageDataUrl).then(response =>
@@ -861,7 +975,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       const scale = Math.min(maxWidth / image.width, maxHeight / image.height);
       const drawWidth = image.width * scale;
       const drawHeight = image.height * scale;
-      const anchor = getWatermarkAnchor(width, height, watermark.position);
+      const anchor = getWatermarkAnchor(width, height, watermark.position, marginRatio);
       // Konversi y dari koordinat layar (atas) ke koordinat PDF (bawah).
       const anchorY = height - anchor.y;
       page.drawImage(image, {
@@ -869,7 +983,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         y: anchorY - drawHeight / 2,
         width: drawWidth,
         height: drawHeight,
-        opacity: 0.28
+        opacity: opacityRatio
       });
       return;
     }
@@ -881,9 +995,10 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     const font = await pdfInstance.embedFont(fontOption.pdf);
     const fontSize = Math.max(8, Math.round(Math.min(width, height) * sizeRatio));
     const textWidth = font.widthOfTextAtSize(normalizedText, fontSize);
-    const anchor = getWatermarkAnchor(width, height, watermark.position);
+    const anchor = getWatermarkAnchor(width, height, watermark.position, marginRatio);
     const anchorY = height - anchor.y;
-    const watermarkAngle = getPdfWatermarkTextAngle(width, height);
+    // The PDF y axis points up, so the canvas angle is negated here.
+    const watermarkAngle = -resolveWatermarkAngle(width, height, watermark.angle);
     const centerOffset = rotatePoint(textWidth / 2, fontSize / 2, watermarkAngle);
 
     page.drawText(normalizedText, {
@@ -893,11 +1008,11 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       size: fontSize,
       rotate: degrees(watermarkAngle),
       color: hexToRgbColor(watermark.color),
-      opacity: 0.16
+      opacity: opacityRatio
     });
   }
 
-  async function ensurePageMetadata(pageIndex) {
+  const ensurePageMetadata = useCallback(async pageIndex => {
     const currentPage = pagesRef.current.find(page => page.index === pageIndex);
     if (!currentPage || currentPage.originalRotation !== null || !pdfProxyRef.current) {
       return currentPage;
@@ -923,7 +1038,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       page.index === pageIndex ? updatedPage : page
     );
     return updatedPage;
-  }
+  }, []);
 
   async function renderPageToCanvas(
     pageState,
@@ -931,7 +1046,8 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     forceGrayscale = false,
     watermark = watermarkSettings,
     rotationOverride = null,
-    signal = null
+    signal = null,
+    edits = null
   ) {
     let pdfProxy = pdfProxyRef.current;
     if (!pdfProxy) {
@@ -948,6 +1064,9 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
 
     try {
       page = await pdfProxy.getPage(pageState.index + 1);
+      // The canvas is rendered at the page's own /Rotate unless a caller asks
+      // for a specific orientation. The preview pipeline rotates the result
+      // afterwards, so the default must stay untouched here.
       const viewportRotation = rotationOverride ?? resolvedPage.originalRotation ?? 0;
       const viewport = page.getViewport({ scale, rotation: viewportRotation });
       canvas = document.createElement('canvas');
@@ -960,6 +1079,15 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         applyCanvasGrayscale(canvas);
       }
 
+      const editsForPage = edits ?? pageState;
+      if (hasPageEdits(editsForPage)) {
+        // Canvas pixels live in the space of `viewportRotation`, which already
+        // includes the page's /Rotate and any explicit override. Edits are
+        // stored against the unrotated media box, so map them into that space.
+        const result = applyEditsToCanvas(canvas, editsForPage, viewportRotation);
+        if (result !== canvas) canvas = result;
+      }
+
       await applyCanvasWatermark(canvas, watermark);
       shouldKeepCanvas = true;
       return canvas;
@@ -969,6 +1097,17 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         clearCanvas(canvas);
       }
     }
+  }
+
+  /**
+   * Update a single page without touching the undo history (preview/metadata
+   * churn). Keeps `pagesRef` in sync so `commitPages` never reads stale state.
+   */
+  function patchPage(pageIndex, patch) {
+    const current = pagesRef.current;
+    const next = current.map(page => (page.index === pageIndex ? { ...page, ...patch } : page));
+    pagesRef.current = next;
+    setPages(next);
   }
 
   async function ensurePreview(pageIndex) {
@@ -987,8 +1126,8 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       return;
     }
 
-    const effectiveRotation = getEffectiveRotation(targetPage);
-    const previewSignature = `${isGrayscale ? 'bw' : 'color'}|${watermarkSignature}`;
+    const pageEditsSignature = getPageEditsSignature(targetPage);
+    const previewSignature = `${isGrayscale ? 'bw' : 'color'}|${watermarkSignature}|${pageEditsSignature}`;
     if (targetPage.previewUrl && targetPage.previewSignature === previewSignature) {
       return;
     }
@@ -997,9 +1136,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     const controller = new AbortController();
     previewAbortRef.current.set(pageIndex, controller);
 
-    setPages(prev =>
-      prev.map(page => (page.index === pageIndex ? { ...page, isPreviewLoading: true } : page))
-    );
+    patchPage(pageIndex, { isPreviewLoading: true });
 
     let canvas = null;
     try {
@@ -1015,36 +1152,25 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       const previewUrl = canvas.toDataURL('image/jpeg', 0.9);
       const latestPage = pagesRef.current.find(page => page.index === pageIndex);
       const latestPreviewSignature = latestPage
-        ? `${isGrayscale ? 'bw' : 'color'}|${watermarkSignature}`
+        ? `${isGrayscale ? 'bw' : 'color'}|${watermarkSignature}|${getPageEditsSignature(latestPage)}`
         : previewSignature;
 
       if (latestPreviewSignature !== previewSignature) {
-        setPages(prev =>
-          prev.map(page => (page.index === pageIndex ? { ...page, isPreviewLoading: false } : page))
-        );
+        patchPage(pageIndex, { isPreviewLoading: false });
         return;
       }
 
-      setPages(prev =>
-        prev.map(page =>
-          page.index === pageIndex
-            ? {
-                ...page,
-                previewUrl,
-                previewSignature,
-                isPreviewLoading: false,
-                pageWidth: pageState.pageWidth,
-                pageHeight: pageState.pageHeight
-              }
-            : page
-        )
-      );
+      patchPage(pageIndex, {
+        previewUrl,
+        previewSignature,
+        isPreviewLoading: false,
+        pageWidth: pageState.pageWidth,
+        pageHeight: pageState.pageHeight
+      });
     } catch (error) {
       if (isRenderCancelled(error)) return;
       console.error(error);
-      setPages(prev =>
-        prev.map(page => (page.index === pageIndex ? { ...page, isPreviewLoading: false } : page))
-      );
+      patchPage(pageIndex, { isPreviewLoading: false });
       pushToast(
         'Pratinjau gagal dirender.',
         `Halaman ${pageIndex + 1} tetap tersedia tanpa thumbnail.`,
@@ -1057,6 +1183,12 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
       clearCanvas(canvas);
     }
   }
+
+  pushToastRef.current = pushToast;
+  renderPageToCanvasRef.current = renderPageToCanvas;
+  ensurePreviewRef.current = ensurePreview;
+  handleUndoRef.current = handleUndo;
+  handleRedoRef.current = handleRedo;
 
   function abortAllPreviews() {
     previewAbortRef.current.forEach(controller => controller.abort());
@@ -1112,6 +1244,13 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
   function applyLoadedSession(pagesData, state) {
     if (!state) return pagesData;
 
+    const withEdits = list =>
+      list.map(page => ({
+        ...page,
+        redactRects: state.redactRects?.[page.index] ?? page.redactRects ?? [],
+        cropRect: state.cropRects?.[page.index] ?? page.cropRect ?? null
+      }));
+
     if (Array.isArray(state.order) && state.order.length) {
       const pageMap = new Map(pagesData.map(page => [page.index, page]));
       const ordered = state.order
@@ -1121,17 +1260,19 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
           return { ...page, rotationOffset: state.rotations?.[index] ?? page.rotationOffset ?? 0 };
         })
         .filter(Boolean);
-      if (ordered.length) return ordered;
+      if (ordered.length) return withEdits(ordered);
     }
 
     if (state.rotations) {
-      return pagesData.map(page => ({
-        ...page,
-        rotationOffset: state.rotations[page.index] ?? page.rotationOffset ?? 0
-      }));
+      return withEdits(
+        pagesData.map(page => ({
+          ...page,
+          rotationOffset: state.rotations[page.index] ?? page.rotationOffset ?? 0
+        }))
+      );
     }
 
-    return pagesData;
+    return withEdits(pagesData);
   }
 
   function finalizeLoadedDocument(arrayBuffer, pageCount, pagesData, state) {
@@ -1139,6 +1280,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
 
     setPdfDoc(arrayBuffer);
     setPages(restoredPages);
+    setHistory(initHistory(snapshotPages(restoredPages)));
     setRanges(
       Array.isArray(state?.ranges) && state.ranges.length
         ? state.ranges
@@ -1339,6 +1481,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
   function resetDocumentState() {
     setPdfDoc(null);
     setPages([]);
+    setHistory(initHistory([]));
     setSelectedPages([]);
     setCurrentPageBatch(1);
     setFileName('');
@@ -1368,13 +1511,165 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     setConfirmAction(action);
   }
 
+  /**
+   * Structural snapshot used by the undo/redo history. Only editable state is
+   * captured — preview URLs and metadata stay out of the stack.
+   */
+  function snapshotPages(list) {
+    return list.map(page => ({
+      index: page.index,
+      rotationOffset: page.rotationOffset ?? 0,
+      redactRects: page.redactRects ?? [],
+      cropRect: page.cropRect ?? null
+    }));
+  }
+
+  /**
+   * Apply a mutation and record it in the undo history.
+   *
+   * The next state is computed from `pagesRef` (kept in sync eagerly) rather
+   * than inside a `setPages` updater: StrictMode double-invokes updaters, which
+   * would push duplicate history entries and make undo skip two steps.
+   */
+  function commitPages(updater, { remember = true } = {}) {
+    const prev = pagesRef.current;
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    if (next === prev) return;
+
+    pagesRef.current = next;
+    setPages(next);
+
+    if (remember) {
+      setHistory(current => pushHistory(current, snapshotPages(next)));
+    }
+  }
+
+  function restoreFromSnapshot(snapshotList) {
+    const snapshotByIndex = new Map(snapshotList.map(item => [item.index, item]));
+
+    setPages(prev => {
+      const restored = prev
+        .map(page => {
+          const snapshot = snapshotByIndex.get(page.index);
+          if (!snapshot) return null;
+          return {
+            ...page,
+            rotationOffset: snapshot.rotationOffset,
+            redactRects: snapshot.redactRects,
+            cropRect: snapshot.cropRect
+          };
+        })
+        .filter(Boolean);
+      if (restored.length) {
+        pagesRef.current = restored;
+        return restored;
+      }
+
+      // The snapshot list also carries the page ORDER, so rebuild it when the
+      // current list no longer matches (e.g. pages that were deleted).
+      const rebuilt = snapshotList.map(snapshot => ({
+        index: snapshot.index,
+        originalRotation: null,
+        pageWidth: null,
+        pageHeight: null,
+        rotationOffset: snapshot.rotationOffset,
+        redactRects: snapshot.redactRects,
+        cropRect: snapshot.cropRect,
+        previewUrl: null,
+        previewSignature: '',
+        isPreviewLoading: true
+      }));
+      pagesRef.current = rebuilt;
+      return rebuilt;
+    });
+  }
+
+  function applyHistoryState(nextHistory) {
+    if (nextHistory === history) return;
+    rememberPositions();
+    setHistory(nextHistory);
+    restoreFromSnapshot(nextHistory.present);
+    setSelectedPages(prev =>
+      prev.filter(index => nextHistory.present.some(p => p.index === index))
+    );
+  }
+
+  function handleUndo() {
+    if (!canUndo(history)) return;
+    applyHistoryState(undoHistory(history));
+    setStatus({
+      tone: 'info',
+      title: 'Dibatalkan',
+      detail: 'Perubahan terakhir dibatalkan.'
+    });
+  }
+
+  function handleRedo() {
+    if (!canRedo(history)) return;
+    applyHistoryState(redoHistory(history));
+    setStatus({
+      tone: 'info',
+      title: 'Diterapkan kembali',
+      detail: 'Perubahan yang dibatalkan telah dipulihkan.'
+    });
+  }
+
+  /** Apply a crop or redact rectangle produced by the preview region editor. */
+  function handleApplyPageEdit(pageIndex, rect, mode) {
+    const pageIndexNumber = Number(pageIndex);
+    commitPages(prev =>
+      prev.map(page => {
+        if (page.index !== pageIndexNumber) return page;
+        if (mode === 'crop') {
+          return { ...page, cropRect: rect };
+        }
+        return { ...page, redactRects: [...(page.redactRects ?? []), rect] };
+      })
+    );
+
+    // The preview signature now includes edits, so clearing the URL forces a
+    // re-render on the next render pass.
+    ensurePreview(pageIndexNumber);
+
+    const label = mode === 'crop' ? 'Crop diterapkan' : 'Area ditimpa';
+    setStatus({
+      tone: 'success',
+      title: label,
+      detail:
+        mode === 'crop'
+          ? 'Halaman akan diekspor dengan area terpilih saja.'
+          : 'Area terpilih ditimpa putih pada hasil ekspor.'
+    });
+    pushToast(label, `Halaman ${pageIndexNumber + 1} diperbarui.`, 'success');
+  }
+
+  /** Remove a single redact rect (or the whole crop) from a page. */
+  function handleRemovePageEdit(pageIndex, kind, index = null) {
+    const pageIndexNumber = Number(pageIndex);
+    commitPages(prev =>
+      prev.map(page => {
+        if (page.index !== pageIndexNumber) return page;
+        if (kind === 'crop') {
+          return { ...page, cropRect: null };
+        }
+        return { ...page, redactRects: removeRedactRect(page, index) };
+      })
+    );
+
+    ensurePreview(pageIndexNumber);
+
+    const label = kind === 'crop' ? 'Crop dihapus' : 'Area timpa dihapus';
+    setStatus({ tone: 'info', title: label, detail: `Halaman ${pageIndexNumber + 1} diperbarui.` });
+    pushToast(label, `Halaman ${pageIndexNumber + 1} diperbarui.`, 'info');
+  }
+
   function reorderPagesByIndex(fromPageIndex, toPageIndex) {
     if (fromPageIndex === null || toPageIndex === null || fromPageIndex === toPageIndex)
       return fromPageIndex;
 
     let nextDraggedIndex = fromPageIndex;
     rememberPositions();
-    setPages(prev => {
+    commitPages(prev => {
       const fromIndex = prev.findIndex(page => page.index === fromPageIndex);
       const toIndex = prev.findIndex(page => page.index === toPageIndex);
       if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return prev;
@@ -1395,7 +1690,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     if (fromIndex < 0 || toIndex < 0 || toIndex >= pages.length) return;
 
     rememberPositions();
-    setPages(prev => moveItem(prev, fromIndex, toIndex));
+    commitPages(prev => moveItem(prev, fromIndex, toIndex));
     setStatus({
       tone: 'info',
       title: 'Urutan halaman diperbarui',
@@ -1542,7 +1837,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
     if (selectedPages.length === 0) return;
     const selectedSet = new Set(selectedPages);
     rememberPositions();
-    setPages(prev =>
+    commitPages(prev =>
       prev.map(page =>
         selectedSet.has(page.index)
           ? { ...page, rotationOffset: (page.rotationOffset ?? 0) + 90 }
@@ -1568,7 +1863,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
 
     if (action === 'delete-selected') {
       const nextPages = pages.filter(page => !selectedPages.includes(page.index));
-      setPages(nextPages);
+      commitPages(nextPages);
       setSelectedPages([]);
       setRanges(prev => prev.map(range => ({ ...range, start: 1, end: 1 })));
       setStatus({
@@ -1592,7 +1887,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         for (let i = start; i <= end; i += 1) pagesToDelete.add(i);
       });
       const nextPages = pages.filter((_, idx) => !pagesToDelete.has(idx + 1));
-      setPages(nextPages);
+      commitPages(nextPages);
       setSelectedPages([]);
       setRanges([{ id: Date.now(), start: 1, end: 1 }]);
       setStatus({
@@ -1732,6 +2027,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
           const resolvedPage = (await ensurePageMetadata(pageData.index)) ?? pageData;
           copiedPage.setRotation(degrees(getEffectiveRotation(resolvedPage)));
           nextPdf.addPage(copiedPage);
+          applyEditsToPdfPage(copiedPage, pageData, rgb);
           await applyPdfWatermark(copiedPage, nextPdf, watermarkSettings);
           blob = new Blob([await nextPdf.save()], { type: 'application/pdf' });
         }
@@ -1799,7 +2095,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         });
         const pageData = pages.find(page => page.index === indices[i]);
         const { blob, name } = await downloadItem(pageData, false);
-        zip.file(name, blob);
+        zip.file(sanitizeFileName(name), blob);
       }
 
       const zipContent = await zip.generateAsync({ type: 'blob' });
@@ -1838,7 +2134,6 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         (a, b) => pagesMap.indexOf(a) - pagesMap.indexOf(b)
       );
       const nextPdf = await PDFDocument.create();
-
       if (isGrayscale) {
         for (let i = 0; i < sortedIndices.length; i += 1) {
           setLoadingProgress({ current: i + 1, total: sortedIndices.length });
@@ -1877,6 +2172,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
             pagesRef.current.find(page => page.index === sortedIndices[i]);
           if (pageState) copiedPages[i].setRotation(degrees(getEffectiveRotation(pageState)));
           nextPdf.addPage(copiedPages[i]);
+          if (pageState) applyEditsToPdfPage(copiedPages[i], pageState, rgb);
           await applyPdfWatermark(copiedPages[i], nextPdf, watermarkSettings);
         }
       }
@@ -1967,12 +2263,15 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
               pagesRef.current.find(page => page.index === indices[j]);
             if (pageState) copiedPages[j].setRotation(degrees(getEffectiveRotation(pageState)));
             nextPdf.addPage(copiedPages[j]);
+            if (pageState) applyEditsToPdfPage(copiedPages[j], pageState, rgb);
             await applyPdfWatermark(copiedPages[j], nextPdf, watermarkSettings);
           }
         }
 
         zip.file(
-          `${getOutputBaseName()}_Range_${i + 1}_Pages_${safeStart}-${safeEnd}.pdf`,
+          sanitizeFileName(
+            `${getOutputBaseName()}_Range_${i + 1}_Pages_${safeStart}-${safeEnd}.pdf`
+          ),
           await nextPdf.save()
         );
       }
@@ -2164,6 +2463,57 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
                         </label>
                       </div>
 
+                      <div className="pdf-watermark-inline pdf-watermark-shared">
+                        <label className="pdf-watermark-range">
+                          <span>Margin</span>
+                          <div className="pdf-watermark-size-control">
+                            <input
+                              type="range"
+                              min={WATERMARK_MARGIN_LIMITS.min}
+                              max={WATERMARK_MARGIN_LIMITS.max}
+                              value={watermarkSettings.margin}
+                              onChange={event =>
+                                updateWatermarkSettings({
+                                  margin: clampWatermarkRange(
+                                    event.target.value,
+                                    WATERMARK_MARGIN_LIMITS,
+                                    DEFAULT_WATERMARK_SETTINGS.margin
+                                  )
+                                })
+                              }
+                              aria-label="Jarak watermark dari tepi halaman"
+                            />
+                            <output className="pdf-watermark-readout">
+                              {watermarkSettings.margin}%
+                            </output>
+                          </div>
+                        </label>
+                        <label className="pdf-watermark-range">
+                          <span>Opasitas</span>
+                          <div className="pdf-watermark-size-control">
+                            <input
+                              type="range"
+                              min={WATERMARK_OPACITY_LIMITS.min}
+                              max={WATERMARK_OPACITY_LIMITS.max}
+                              value={watermarkSettings.opacity}
+                              onChange={event =>
+                                updateWatermarkSettings({
+                                  opacity: clampWatermarkRange(
+                                    event.target.value,
+                                    WATERMARK_OPACITY_LIMITS,
+                                    DEFAULT_WATERMARK_SETTINGS.opacity
+                                  )
+                                })
+                              }
+                              aria-label="Opasitas watermark"
+                            />
+                            <output className="pdf-watermark-readout">
+                              {watermarkSettings.opacity}%
+                            </output>
+                          </div>
+                        </label>
+                      </div>
+
                       {watermarkSettings.type === 'text' ? (
                         <div className="pdf-watermark-grid">
                           <input
@@ -2188,6 +2538,27 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
                               >
                                 {WATERMARK_FONT_OPTIONS.map(option => (
                                   <option key={option.value} value={option.value}>
+                                    {option.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="pdf-watermark-font">
+                              <span>Sudut</span>
+                              <select
+                                className="pdf-watermark-select"
+                                value={String(watermarkSettings.angle)}
+                                onChange={event =>
+                                  updateWatermarkSettings({
+                                    angle:
+                                      event.target.value === 'auto'
+                                        ? 'auto'
+                                        : Number(event.target.value)
+                                  })
+                                }
+                              >
+                                {WATERMARK_ANGLE_OPTIONS.map(option => (
+                                  <option key={String(option.value)} value={String(option.value)}>
                                     {option.label}
                                   </option>
                                 ))}
@@ -2482,6 +2853,26 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
             <div className="toolbar pdf-toolbar">
               <div className="page-actions">
                 <button
+                  className="ghost-button pdf-undo-button"
+                  onClick={handleUndo}
+                  disabled={!canUndo(history)}
+                  aria-label="Batalkan perubahan terakhir (Ctrl+Z)"
+                  title="Batalkan (Ctrl+Z)"
+                >
+                  <Undo2 size={16} />
+                  Batalkan
+                </button>
+                <button
+                  className="ghost-button pdf-redo-button"
+                  onClick={handleRedo}
+                  disabled={!canRedo(history)}
+                  aria-label="Terapkan kembali (Ctrl+Y)"
+                  title="Terapkan kembali (Ctrl+Y)"
+                >
+                  <Redo2 size={16} />
+                  Ulangi
+                </button>
+                <button
                   className="ghost-button pdf-select-button"
                   onClick={() => {
                     const nextSelection = allSelected ? [] : pages.map(page => page.index);
@@ -2583,7 +2974,7 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
                     }
                     onToggleSelection={togglePageSelection}
                     onRotate={pageIndex => {
-                      setPages(prev =>
+                      commitPages(prev =>
                         prev.map(item =>
                           item.index === pageIndex
                             ? {
@@ -2644,6 +3035,26 @@ export default function PDFToolsPage({ onSessionChange = () => {} }) {
         canGoPrev={previewPageIndex !== null && previewPageIndex > 0}
         canGoNext={previewPageIndex !== null && previewPageIndex < pages.length - 1}
         onClose={closePagePreview}
+        renderRegionEditor={
+          previewPageIndex !== null && !isPreviewModalLoading && previewImageUrl
+            ? (() => {
+                const previewPage = pages.find(page => page.index === previewPageIndex);
+                return (
+                  <PageRegionEditor
+                    imageUrl={previewImageUrl}
+                    rotation={getEffectiveRotation(previewPage ?? {})}
+                    existingRects={previewPage?.redactRects ?? []}
+                    cropRect={previewPage?.cropRect ?? null}
+                    onApply={(rect, mode) => handleApplyPageEdit(previewPageIndex, rect, mode)}
+                    onRemoveRedact={index =>
+                      handleRemovePageEdit(previewPageIndex, 'redact', index)
+                    }
+                    onRemoveCrop={() => handleRemovePageEdit(previewPageIndex, 'crop')}
+                  />
+                );
+              })()
+            : null
+        }
         onPrev={() =>
           setPreviewPageIndex(currentIndex =>
             currentIndex !== null && currentIndex > 0 ? currentIndex - 1 : currentIndex

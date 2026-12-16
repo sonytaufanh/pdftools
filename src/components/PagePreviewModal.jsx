@@ -24,7 +24,8 @@ export default function PagePreviewModal({
   canGoNext,
   onClose,
   onPrev,
-  onNext
+  onNext,
+  renderRegionEditor = null
 }) {
   const canvasRef = useRef(null);
   const imgRef = useRef(null);
@@ -384,7 +385,7 @@ export default function PagePreviewModal({
         </div>
         <div className="page-preview-modal-body">
           <div
-            className="page-preview-modal-canvas"
+            className={`page-preview-modal-canvas${renderRegionEditor ? ' region-editing' : ''}`}
             ref={canvasRef}
             onMouseDown={event => {
               if (zoomFactor <= DEFAULT_PREVIEW_FACTOR) return;
@@ -404,18 +405,26 @@ export default function PagePreviewModal({
                 <span>Merender pratinjau halaman...</span>
               </div>
             ) : imageUrl ? (
-              <img
-                ref={imgRef}
-                src={imageUrl}
-                alt={pageLabel}
-                draggable={false}
-                onLoad={fitToView}
-                className="page-preview-image"
+              <div
+                className="page-preview-edit-layer"
                 style={{
+                  // Zoom lives on the wrapper so the region editor overlay
+                  // scales with the image; its hit box stays aligned.
                   transform: `scale(${zoomFactor})`,
-                  transformOrigin: 'center center'
+                  transformOrigin: 'center center',
+                  transition: 'transform 0.3s ease'
                 }}
-              />
+              >
+                <img
+                  ref={imgRef}
+                  src={imageUrl}
+                  alt={pageLabel}
+                  draggable={false}
+                  onLoad={fitToView}
+                  className="page-preview-image"
+                />
+                {renderRegionEditor}
+              </div>
             ) : (
               <div className="page-preview-modal-placeholder">
                 <span>Pratinjau tidak tersedia untuk halaman ini.</span>

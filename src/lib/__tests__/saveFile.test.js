@@ -22,6 +22,14 @@ describe('ensureExtension', () => {
     expect(ensureExtension('   ', '.pdf')).toBe('document.pdf');
     expect(ensureExtension(null, '.png')).toBe('document.png');
   });
+
+  test('sanitises path traversal in user-supplied names', () => {
+    const name = ensureExtension('../../evil', '.pdf');
+
+    expect(name).not.toMatch(/[\\/]/);
+    expect(name).not.toContain('..');
+    expect(name).toMatch(/\.pdf$/);
+  });
 });
 
 describe('buildPdfFileName', () => {
@@ -33,6 +41,14 @@ describe('buildPdfFileName', () => {
   test('uses the fallback when empty', () => {
     expect(buildPdfFileName('')).toBe('document.pdf');
     expect(buildPdfFileName('', 'custom')).toBe('custom.pdf');
+  });
+
+  test('sanitises traversal in the value', () => {
+    const name = buildPdfFileName('..\\..\\evil.pdf');
+
+    expect(name).not.toMatch(/[\\/]/);
+    expect(name).not.toContain('..');
+    expect(name).toMatch(/\.pdf$/);
   });
 });
 

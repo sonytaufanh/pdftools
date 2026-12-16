@@ -1,3 +1,5 @@
+import { sanitizeFileName } from './formatters';
+
 export interface SaveTarget {
   name: string;
   save(blob: Blob): Promise<void>;
@@ -29,15 +31,15 @@ type PickerWindow = Window & {
 
 export function ensureExtension(fileName: string | null | undefined, extension: string): string {
   const normalizedExtension = extension.startsWith('.') ? extension : `.${extension}`;
-  const trimmedName = (fileName || 'document').trim() || 'document';
-  return trimmedName.toLowerCase().endsWith(normalizedExtension.toLowerCase())
-    ? trimmedName
-    : `${trimmedName}${normalizedExtension}`;
+  const safeName = sanitizeFileName(fileName);
+  return safeName.toLowerCase().endsWith(normalizedExtension.toLowerCase())
+    ? safeName
+    : `${safeName}${normalizedExtension}`;
 }
 
 export function buildPdfFileName(value?: string | null, fallbackName = 'document'): string {
   const normalized = (value || fallbackName).trim().replace(/\.pdf$/i, '');
-  return `${normalized || fallbackName}.pdf`;
+  return `${sanitizeFileName(normalized, fallbackName)}.pdf`;
 }
 
 export async function requestSaveTarget({
@@ -90,7 +92,7 @@ export async function requestSaveTarget({
   if (requestedName === null) return null;
   const finalName = extension
     ? ensureExtension(requestedName, extension)
-    : requestedName.trim() || safeSuggestedName;
+    : sanitizeFileName(requestedName) || safeSuggestedName;
 
   return {
     name: finalName,

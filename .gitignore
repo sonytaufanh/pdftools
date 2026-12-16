@@ -6,6 +6,9 @@ dist/
 cloudflared.exe
 cloudflared-*.exe
 
+# Local AI tooling config (may contain placeholder or personal keys)
+.continue/
+
 # Playwright
 test-results/
 playwright-report/
@@ -14,3 +17,6 @@ playwright/.cache/
 
 # Coverage
 coverage/
+
+# Internal security assessment (contains internal IPs / tunnel URLs)
+PENETRATION-TEST-REPORT.md

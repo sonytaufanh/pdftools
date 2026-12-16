@@ -1,6 +1,4 @@
-﻿@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-:root {
+﻿:root {
   color-scheme: light;
   font-family: 'Inter', system-ui, sans-serif;
   color: var(--color-text);
@@ -1385,6 +1383,25 @@ a {
   font-weight: 800;
 }
 
+.pdf-tools-view .pdf-watermark-readout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 6px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-tools-view .pdf-watermark-shared {
+  padding-top: 2px;
+}
+
 .pdf-tools-view .pdf-watermark-color-control {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr) 42px;
@@ -1432,6 +1449,24 @@ a {
   background: #111827;
   color: #ffffff;
   box-shadow: 0 8px 18px rgba(15, 23, 42, 0.22);
+}
+
+.edit-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.92);
+  color: #ffffff;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .pdf-tools-view .pdf-watermark-clear {
@@ -1911,6 +1946,102 @@ a {
   font-size: 0.95rem;
   line-height: 1.5;
   text-align: center;
+}
+
+.page-preview-modal-canvas.region-editing {
+  cursor: crosshair;
+}
+
+.page-preview-edit-layer {
+  position: relative;
+  display: inline-flex;
+  line-height: 0;
+}
+
+.page-preview-edit-layer .page-preview-image {
+  line-height: normal;
+}
+
+.region-edit-toggle.active {
+  background: #86a8ff;
+  color: #0f172a;
+}
+
+.region-editor-overlay {
+  position: absolute;
+  inset: 0;
+  cursor: crosshair;
+  touch-action: none;
+  z-index: 1;
+}
+
+.region-rect {
+  position: absolute;
+  border: 2px dashed #2563eb;
+  background: rgba(37, 99, 235, 0.18);
+  pointer-events: none;
+}
+
+.region-rect.existing,
+.region-rect.crop-outline {
+  pointer-events: auto;
+}
+
+.region-rect-remove {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  cursor: pointer;
+  pointer-events: auto;
+  line-height: 1;
+}
+
+.region-rect-remove:hover {
+  background: #b91c1c;
+}
+
+.region-rect.crop-outline {
+  border-style: solid;
+  border-color: #0f766e;
+  background: transparent;
+}
+
+.region-rect.existing {
+  border-style: solid;
+  border-color: #dc2626;
+  background: rgba(220, 38, 38, 0.18);
+}
+
+.region-editor-actions {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(6px);
+  z-index: 2;
+}
+
+.region-editor-hint {
+  color: #e2e8f0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .page-preview-modal-placeholder .preview-skeleton {

@@ -4,7 +4,7 @@ import { Download, FileImage, Image as ImageIcon, Upload, X } from 'lucide-react
 import ProcessingOverlay from '../components/ProcessingOverlay';
 import StatusBanner from '../components/StatusBanner';
 import { canvasToBlob, clearCanvas } from '../lib/canvas';
-import { formatBytes, getPdfBaseName } from '../lib/formatters';
+import { formatBytes, getPdfBaseName, sanitizeFileName } from '../lib/formatters';
 import { destroyPdfProxy, getPdfJsLib } from '../lib/pdfjs';
 import { readPdfPreview } from '../lib/pdfPreview';
 import { requestSaveTarget } from '../lib/saveFile';
@@ -185,7 +185,9 @@ export default function PdfToImagePage() {
 
           if (isMultiple) {
             zip.file(
-              `${baseName}_page_${String(pageNumber).padStart(padding, '0')}.${extension}`,
+              sanitizeFileName(
+                `${baseName}_page_${String(pageNumber).padStart(padding, '0')}.${extension}`
+              ),
               imageBlob
             );
           } else {
