@@ -75,9 +75,10 @@ installed Chrome instead, set `PW_CHANNEL=chrome` when running the tests.
 - A web app manifest and a small service worker (`public/sw.js`, registered in
   production only) make the app installable and offline-capable for the shell.
 - Feature highlights: watermarks can be positioned; PDF-to-image supports page
-  ranges and 72–216 DPI output; image-to-PDF supports A4/Letter/Legal and image
-  quality; compression accepts an optional target size; merging shows a review
-  step before download; and a User Guide explains each tool.
+  ranges at a fixed high-resolution (scale 3 ≈ 216 DPI); image-to-PDF uses A4
+  templates (auto, portrait, landscape) at the highest quality; compression
+  offers three quality presets with estimated output sizes; merging shows a
+  review step before download; and a User Guide explains each tool.
 - PDF Tools edits pages without leaving the browser: drag-to-reorder, rotate,
   crop, and white-out regions from the preview modal, with a 50-step undo/redo
   stack (`src/lib/pageHistory.ts`) bound to Ctrl+Z / Ctrl+Y. Edit rectangles are
@@ -89,8 +90,9 @@ installed Chrome instead, set `PW_CHANNEL=chrome` when running the tests.
   (defaults to `https://pdftools.example.com`).
 - pdf.js v6 removed `PDFDocumentProxy.destroy()`; teardown goes through
   `destroyPdfProxy()` (`src/lib/pdfjs.ts`), which uses the loading task.
-- CI (`.github/workflows/ci.yml`) runs lint, format check, unit tests, build,
-  and Playwright end-to-end tests on every push and pull request.
+- CI (`.github/workflows/ci.yml`) runs dependency audit, lint, format check,
+  typecheck, unit tests with coverage, build, and Playwright end-to-end tests on
+  every push and pull request.
 - Keep dependencies patched: `npm audit` should report zero vulnerabilities.
 
 The app is a static Vite build, so the generated `dist/` folder can be deployed to any static host such as Cloudflare Pages, Netlify, Vercel, GitHub Pages, or a regular web server.
